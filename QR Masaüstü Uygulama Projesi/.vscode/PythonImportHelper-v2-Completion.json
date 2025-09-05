@@ -1,0 +1,151 @@
+[
+    {
+        "label": "os",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "os",
+        "description": "os",
+        "detail": "os",
+        "documentation": {}
+    },
+    {
+        "label": "shutil",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "shutil",
+        "description": "shutil",
+        "detail": "shutil",
+        "documentation": {}
+    },
+    {
+        "label": "subprocess",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "subprocess",
+        "description": "subprocess",
+        "detail": "subprocess",
+        "documentation": {}
+    },
+    {
+        "label": "sys",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "sys",
+        "description": "sys",
+        "detail": "sys",
+        "documentation": {}
+    },
+    {
+        "label": "tkinter",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "tkinter",
+        "description": "tkinter",
+        "detail": "tkinter",
+        "documentation": {}
+    },
+    {
+        "label": "ttk",
+        "importPath": "tkinter",
+        "description": "tkinter",
+        "isExtraImport": true,
+        "detail": "tkinter",
+        "documentation": {}
+    },
+    {
+        "label": "filedialog",
+        "importPath": "tkinter",
+        "description": "tkinter",
+        "isExtraImport": true,
+        "detail": "tkinter",
+        "documentation": {}
+    },
+    {
+        "label": "messagebox",
+        "importPath": "tkinter",
+        "description": "tkinter",
+        "isExtraImport": true,
+        "detail": "tkinter",
+        "documentation": {}
+    },
+    {
+        "label": "qrcode",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "qrcode",
+        "description": "qrcode",
+        "detail": "qrcode",
+        "documentation": {}
+    },
+    {
+        "label": "qrcode.image.svg",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "qrcode.image.svg",
+        "description": "qrcode.image.svg",
+        "detail": "qrcode.image.svg",
+        "documentation": {}
+    },
+    {
+        "label": "datetime",
+        "importPath": "datetime",
+        "description": "datetime",
+        "isExtraImport": true,
+        "detail": "datetime",
+        "documentation": {}
+    },
+    {
+        "label": "threading",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "threading",
+        "description": "threading",
+        "detail": "threading",
+        "documentation": {}
+    },
+    {
+        "label": "webbrowser",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "webbrowser",
+        "description": "webbrowser",
+        "detail": "webbrowser",
+        "documentation": {}
+    },
+    {
+        "label": "re",
+        "kind": 6,
+        "isExtraImport": true,
+        "importPath": "re",
+        "description": "re",
+        "detail": "re",
+        "documentation": {}
+    },
+    {
+        "label": "build_exe",
+        "kind": 2,
+        "importPath": "build_exe_v3",
+        "description": "build_exe_v3",
+        "peekOfCode": "def build_exe():\n    \"\"\"Build executable with PyInstaller\"\"\"\n    print(\"🚀 QR Kartvizit Oluşturucu v3.0 - EXE Oluşturuluyor...\")\n    print(\"=\" * 60)\n    # Ana Python dosyası\n    main_script = \"kartvizit_gui_yeni.py\"\n    if not os.path.exists(main_script):\n        print(f\"❌ HATA: {main_script} dosyası bulunamadı!\")\n        return False\n    # Önceki build dosyalarını temizle",
+        "detail": "build_exe_v3",
+        "documentation": {}
+    },
+    {
+        "label": "KartvizitQRApp",
+        "kind": 6,
+        "importPath": "kartvizit_gui_yeni",
+        "description": "kartvizit_gui_yeni",
+        "peekOfCode": "class KartvizitQRApp:\n    def __init__(self, root):\n        self.root = root\n        self.root.title(\"QR Kod Kartvizit Oluşturucu - v3.0\")\n        self.root.geometry(\"1200x800\")\n        self.root.minsize(1000, 700)\n        # Dinamik alanlar için değişkenler\n        self.telefon_count = 2\n        self.email_count = 2 \n        self.website_count = 3",
+        "detail": "kartvizit_gui_yeni",
+        "documentation": {}
+    },
+    {
+        "label": "main",
+        "kind": 2,
+        "importPath": "kartvizit_gui_yeni",
+        "description": "kartvizit_gui_yeni",
+        "peekOfCode": "def main():\n    \"\"\"Ana program\"\"\"\n    root = tk.Tk()\n    app = KartvizitQRApp(root)\n    root.mainloop()\nif __name__ == \"__main__\":\n    main()",
+        "detail": "kartvizit_gui_yeni",
+        "documentation": {}
+    }
+]
