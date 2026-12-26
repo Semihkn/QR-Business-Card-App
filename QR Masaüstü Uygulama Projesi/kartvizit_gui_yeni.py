@@ -11,8 +11,6 @@ import qrcode
 import qrcode.image.svg
 import os
 from datetime import datetime
-import threading
-import webbrowser
 import shutil
 import re
 
@@ -23,6 +21,79 @@ try:
 except ImportError:
     PIL_AVAILABLE = False
 
+# Alan tipleri: arayüzdeki seçenekler ve vCard karşılıkları
+PHONE_TYPES = {
+    "Cep": "CELL",
+    "İş": "WORK",
+    "Ev": "HOME",
+    "Ana": "MAIN",
+    "Ev Fax": "HOME,FAX",
+    "İş Fax": "WORK,FAX",
+    "Diğer": "VOICE"
+}
+EMAIL_TYPES = {
+    "İş": "WORK",
+    "Kişisel": "HOME",
+    "Okul": "WORK",
+    "iCloud": "HOME",
+    "Diğer": "INTERNET"
+}
+WEBSITE_TYPES = {
+    "Ana": "HOME",
+    "İş": "WORK",
+    "Kişisel": "HOME",
+    "Blog": "BLOG",
+    "Diğer": "OTHER"
+}
+
+# Sosyal medya: (arayüz etiketi, kullanıcı adının ekleneceği adres)
+SOCIAL_NETWORKS = {
+    "linkedin": ("LinkedIn", "https://linkedin.com/in/"),
+    "github": ("GitHub", "https://github.com/"),
+    "twitter": ("Twitter/X", "https://twitter.com/"),
+    "instagram": ("Instagram", "https://instagram.com/")
+}
+
+# Çoğaltılabilir alanlar: 'defaults' baştaki sabit satırların, 'extra' eklenen satırların tipi
+ROW_KINDS = {
+    "telefon": {
+        "title": "Telefon Numaraları", "label": "Telefon", "limit_text": "telefon numarası",
+        "types": PHONE_TYPES, "defaults": ["Cep", "İş"], "extra": "Cep", "limit": 5
+    },
+    "email": {
+        "title": "E-posta Adresleri", "label": "E-posta", "limit_text": "e-posta adresi",
+        "types": EMAIL_TYPES, "defaults": ["İş", "Kişisel"], "extra": "Kişisel", "limit": 5
+    },
+    "website": {
+        "title": "Website Adresleri", "label": "Website", "limit_text": "website adresi",
+        "types": WEBSITE_TYPES, "defaults": ["Ana", "İş", "Kişisel"], "extra": "Diğer", "limit": 6
+    }
+}
+
+def full_url(value, base="https://"):
+    """Tam adres değilse başına base ekler"""
+    return value if value.startswith(('http://', 'https://')) else base + value
+
+def encode_qr(content, error_correction):
+    """QR matrisini hesaplar (yavaş kısım); aynı matris render_qr ile farklı boyutlarda çizilebilir"""
+    qr = qrcode.QRCode(version=1, error_correction=error_correction)
+    qr.add_data(content)
+    qr.make(fit=True)
+    return qr
+
+def render_qr(qr, box_size, border, **kwargs):
+    """Hesaplanmış QR matrisini verilen boyutta çizer"""
+    qr.box_size = box_size
+    qr.border = border
+    return qr.make_image(**kwargs)
+
+def open_path(path):
+    """Dosya veya klasörü işletim sisteminin varsayılan uygulamasıyla açar"""
+    if os.name == 'nt':  # Windows
+        os.startfile(path)
+    elif os.name == 'posix':  # macOS ve Linux
+        os.system(f'open "{path}"')
+
 class KartvizitQRApp:
     def __init__(self, root):
         self.root = root
@@ -30,19 +101,12 @@ class KartvizitQRApp:
         self.root.geometry("1200x800")
         self.root.minsize(1000, 700)
         
-        # Dinamik alanlar için değişkenler
-        self.telefon_count = 2
-        self.email_count = 2 
-        self.website_count = 3
+        # Çoğaltılabilir alanlar: tür -> {'group', 'add_button', 'rows'}
+        self.row_groups = {}
         
-        # Dinamik alan widget'larını takip etmek için
-        self.dynamic_telefon_widgets = []
-        self.dynamic_email_widgets = []
-        self.dynamic_website_widgets = []
-        
-        self.extra_telefon_vars = []
-        self.extra_email_vars = []
-        self.extra_website_vars = []
+        # Son oluşturulan kartvizit
+        self.current_qr_path = None
+        self.last_person_folder = None
         
         self.setup_ui()
         
@@ -67,29 +131,20 @@ class KartvizitQRApp:
         if len(phone) != 10:
             raise ValueError(f"Türk telefon numarası 10 haneli olmalıdır. Girilen: {len(phone)} hane")
         
-        # İlk haneden sonra 9 hane daha olmalı
-        if not re.match(r'^[5][0-9]{9}$', phone):  # Cep telefonu
-            if not re.match(r'^[2-4][0-9]{8}$', phone):  # Sabit hat (İstanbul: 212, Ankara: 312, vs.)
-                if not re.match(r'^[0-9]{10}$', phone):  # Genel 10 haneli kontrol
-                    raise ValueError("Geçersiz Türk telefon numarası formatı")
+        if not re.match(r'^[0-9]{10}$', phone):
+            raise ValueError("Geçersiz Türk telefon numarası formatı")
         
         return f"+90{phone}"
         
-    def format_phone_entry(self, event, phone_var):
-        """Telefon girişini otomatik olarak formatlar"""
+    def format_phone_entry(self, phone_var):
+        """Telefon girişini otomatik olarak formatlar, geçersizse temizler"""
         try:
             current_value = phone_var.get()
             if current_value:
-                formatted = self.validate_turkish_phone(current_value)
-                phone_var.set(formatted)
+                phone_var.set(self.validate_turkish_phone(current_value))
         except ValueError as e:
-            # Hata durumunda eski değeri koru, kullanıcıyı uyar
             messagebox.showwarning("Telefon Format Hatası", str(e))
-            # Önceki değeri geri yükle
-            if hasattr(event.widget, 'previous_value'):
-                phone_var.set(event.widget.previous_value)
-            else:
-                phone_var.set("")
+            phone_var.set("")
         
     def setup_ui(self):
         """2 sütunlu kullanıcı arayüzünü oluşturur"""
@@ -185,103 +240,11 @@ class KartvizitQRApp:
         ttk.Entry(left_frame, textvariable=self.org_var, width=30).grid(row=left_row, column=1, sticky=(tk.W, tk.E), padx=(5, 0), pady=3)
         left_row += 1
         
-        # Telefon alanları
-        self.telefon_group = ttk.LabelFrame(left_frame, text="Telefon Numaraları", padding="10")
-        self.telefon_group.grid(row=left_row, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=(15, 0))
-        left_row += 1
-        
-        # Telefon alanları setup
-        self.telefon_vars = []
-        
-        # Telefon 1
-        ttk.Label(self.telefon_group, text="Telefon 1:", font=("Arial", 9, "bold")).grid(row=0, column=0, sticky=tk.W, pady=2)
-        
-        tel1_frame = ttk.Frame(self.telefon_group)
-        tel1_frame.grid(row=1, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        telefon1_type_var = tk.StringVar(value="Cep")
-        ttk.Combobox(tel1_frame, textvariable=telefon1_type_var, 
-                    values=["Cep", "İş", "Ev", "Ana", "Ev Fax", "İş Fax", "Diğer"], state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
-        
-        telefon1_var = tk.StringVar()
-        tel1_entry = ttk.Entry(tel1_frame, textvariable=telefon1_var, width=22)
-        tel1_entry.grid(row=0, column=1, sticky=(tk.W, tk.E))
-        tel1_entry.bind('<FocusOut>', lambda e: self.format_phone_entry(e, telefon1_var))
-        tel1_entry.bind('<Return>', lambda e: self.format_phone_entry(e, telefon1_var))
-        
-        self.telefon_vars.append((telefon1_var, telefon1_type_var))
-        tel1_frame.columnconfigure(1, weight=1)
-        
-        # Telefon 2
-        ttk.Label(self.telefon_group, text="Telefon 2:", font=("Arial", 9, "bold")).grid(row=2, column=0, sticky=tk.W, pady=(10, 2))
-        
-        tel2_frame = ttk.Frame(self.telefon_group)
-        tel2_frame.grid(row=3, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        telefon2_type_var = tk.StringVar(value="İş")
-        ttk.Combobox(tel2_frame, textvariable=telefon2_type_var, 
-                    values=["Cep", "İş", "Ev", "Ana", "Ev Fax", "İş Fax", "Diğer"], state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
-        
-        telefon2_var = tk.StringVar()
-        tel2_entry = ttk.Entry(tel2_frame, textvariable=telefon2_var, width=22)
-        tel2_entry.grid(row=0, column=1, sticky=(tk.W, tk.E))
-        tel2_entry.bind('<FocusOut>', lambda e: self.format_phone_entry(e, telefon2_var))
-        tel2_entry.bind('<Return>', lambda e: self.format_phone_entry(e, telefon2_var))
-        
-        self.telefon_vars.append((telefon2_var, telefon2_type_var))
-        tel2_frame.columnconfigure(1, weight=1)
-        
-        # + Telefon butonu
-        ttk.Button(self.telefon_group, text="+ Telefon Ekle", 
-                  command=self.add_telefon_field, width=15).grid(row=4, column=0, pady=(10, 0))
-        
-        self.telefon_group.columnconfigure(0, weight=1)
-        
-        # Email alanları
-        self.email_group = ttk.LabelFrame(left_frame, text="E-posta Adresleri", padding="10")
-        self.email_group.grid(row=left_row, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=(15, 0))
-        left_row += 1
-        
-        # Email alanları setup
-        self.email_vars = []
-        
-        # Email 1
-        ttk.Label(self.email_group, text="E-posta 1:", font=("Arial", 9, "bold")).grid(row=0, column=0, sticky=tk.W, pady=2)
-        
-        email1_frame = ttk.Frame(self.email_group)
-        email1_frame.grid(row=1, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        email1_type_var = tk.StringVar(value="İş")
-        ttk.Combobox(email1_frame, textvariable=email1_type_var,
-                    values=["İş", "Kişisel", "Okul", "iCloud", "Diğer"], state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
-        
-        email1_var = tk.StringVar()
-        ttk.Entry(email1_frame, textvariable=email1_var, width=22).grid(row=0, column=1, sticky=(tk.W, tk.E))
-        
-        self.email_vars.append((email1_var, email1_type_var))
-        email1_frame.columnconfigure(1, weight=1)
-        
-        # Email 2
-        ttk.Label(self.email_group, text="E-posta 2:", font=("Arial", 9, "bold")).grid(row=2, column=0, sticky=tk.W, pady=(10, 2))
-        
-        email2_frame = ttk.Frame(self.email_group)
-        email2_frame.grid(row=3, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        email2_type_var = tk.StringVar(value="Kişisel")
-        ttk.Combobox(email2_frame, textvariable=email2_type_var,
-                    values=["İş", "Kişisel", "Okul", "iCloud", "Diğer"], state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
-        
-        email2_var = tk.StringVar()
-        ttk.Entry(email2_frame, textvariable=email2_var, width=22).grid(row=0, column=1, sticky=(tk.W, tk.E))
-        
-        self.email_vars.append((email2_var, email2_type_var))
-        email2_frame.columnconfigure(1, weight=1)
-        
-        # + Email butonu
-        ttk.Button(self.email_group, text="+ E-posta Ekle", 
-                  command=self.add_email_field, width=15).grid(row=4, column=0, pady=(10, 0))
-        
-        self.email_group.columnconfigure(0, weight=1)
+        # Telefon ve email alanları
+        for kind in ("telefon", "email"):
+            self.create_row_group(left_frame, kind).grid(
+                row=left_row, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=(15, 0))
+            left_row += 1
         
         # Adres
         ttk.Label(left_frame, text="Adres:").grid(row=left_row, column=0, sticky=(tk.W, tk.N), padx=(0, 5), pady=(15, 3))
@@ -295,91 +258,20 @@ class KartvizitQRApp:
         right_row = 0
         
         # Website alanları
-        self.website_group = ttk.LabelFrame(right_frame, text="Website Adresleri", padding="10")
-        self.website_group.grid(row=right_row, column=0, columnspan=2, sticky=(tk.W, tk.E))
+        self.create_row_group(right_frame, "website").grid(
+            row=right_row, column=0, columnspan=2, sticky=(tk.W, tk.E))
         right_row += 1
-        
-        # Website alanları setup
-        self.website_vars = []
-        
-        # Website 1
-        ttk.Label(self.website_group, text="Website 1:", font=("Arial", 9, "bold")).grid(row=0, column=0, sticky=tk.W, pady=2)
-        
-        web1_frame = ttk.Frame(self.website_group)
-        web1_frame.grid(row=1, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        website1_type_var = tk.StringVar(value="Ana")
-        ttk.Combobox(web1_frame, textvariable=website1_type_var, 
-                    values=["Ana", "İş", "Kişisel", "Blog"], state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
-        
-        website1_var = tk.StringVar()
-        ttk.Entry(web1_frame, textvariable=website1_var, width=22).grid(row=0, column=1, sticky=(tk.W, tk.E))
-        
-        self.website_vars.append((website1_var, website1_type_var))
-        web1_frame.columnconfigure(1, weight=1)
-        
-        # Website 2
-        ttk.Label(self.website_group, text="Website 2:", font=("Arial", 9, "bold")).grid(row=2, column=0, sticky=tk.W, pady=(10, 2))
-        
-        web2_frame = ttk.Frame(self.website_group)
-        web2_frame.grid(row=3, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        website2_type_var = tk.StringVar(value="İş")
-        ttk.Combobox(web2_frame, textvariable=website2_type_var, 
-                    values=["Ana", "İş", "Kişisel", "Blog"], state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
-        
-        website2_var = tk.StringVar()
-        ttk.Entry(web2_frame, textvariable=website2_var, width=22).grid(row=0, column=1, sticky=(tk.W, tk.E))
-        
-        self.website_vars.append((website2_var, website2_type_var))
-        web2_frame.columnconfigure(1, weight=1)
-        
-        # Website 3
-        ttk.Label(self.website_group, text="Website 3:", font=("Arial", 9, "bold")).grid(row=4, column=0, sticky=tk.W, pady=(10, 2))
-        
-        web3_frame = ttk.Frame(self.website_group)
-        web3_frame.grid(row=5, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        website3_type_var = tk.StringVar(value="Kişisel")
-        ttk.Combobox(web3_frame, textvariable=website3_type_var, 
-                    values=["Ana", "İş", "Kişisel", "Blog"], state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
-        
-        website3_var = tk.StringVar()
-        ttk.Entry(web3_frame, textvariable=website3_var, width=22).grid(row=0, column=1, sticky=(tk.W, tk.E))
-        
-        self.website_vars.append((website3_var, website3_type_var))
-        web3_frame.columnconfigure(1, weight=1)
-        
-        # + Website butonu
-        ttk.Button(self.website_group, text="+ Website Ekle", 
-                  command=self.add_website_field, width=15).grid(row=6, column=0, pady=(10, 0))
-        
-        self.website_group.columnconfigure(0, weight=1)
         
         # Sosyal Medya
         social_group = ttk.LabelFrame(right_frame, text="Sosyal Medya Profilleri", padding="10")
         social_group.grid(row=right_row, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=(15, 0))
         right_row += 1
         
-        # LinkedIn
-        ttk.Label(social_group, text="LinkedIn:", font=("Arial", 9)).grid(row=0, column=0, sticky=tk.W, pady=3)
-        self.linkedin_var = tk.StringVar()
-        ttk.Entry(social_group, textvariable=self.linkedin_var, width=30).grid(row=0, column=1, sticky=(tk.W, tk.E), padx=(5, 0), pady=3)
-        
-        # GitHub
-        ttk.Label(social_group, text="GitHub:", font=("Arial", 9)).grid(row=1, column=0, sticky=tk.W, pady=3)
-        self.github_var = tk.StringVar()
-        ttk.Entry(social_group, textvariable=self.github_var, width=30).grid(row=1, column=1, sticky=(tk.W, tk.E), padx=(5, 0), pady=3)
-        
-        # Twitter/X
-        ttk.Label(social_group, text="Twitter/X:", font=("Arial", 9)).grid(row=2, column=0, sticky=tk.W, pady=3)
-        self.twitter_var = tk.StringVar()
-        ttk.Entry(social_group, textvariable=self.twitter_var, width=30).grid(row=2, column=1, sticky=(tk.W, tk.E), padx=(5, 0), pady=3)
-        
-        # Instagram
-        ttk.Label(social_group, text="Instagram:", font=("Arial", 9)).grid(row=3, column=0, sticky=tk.W, pady=3)
-        self.instagram_var = tk.StringVar()
-        ttk.Entry(social_group, textvariable=self.instagram_var, width=30).grid(row=3, column=1, sticky=(tk.W, tk.E), padx=(5, 0), pady=3)
+        self.social_vars = {}
+        for row, (network, (label, _)) in enumerate(SOCIAL_NETWORKS.items()):
+            ttk.Label(social_group, text=f"{label}:", font=("Arial", 9)).grid(row=row, column=0, sticky=tk.W, pady=3)
+            self.social_vars[network] = tk.StringVar()
+            ttk.Entry(social_group, textvariable=self.social_vars[network], width=30).grid(row=row, column=1, sticky=(tk.W, tk.E), padx=(5, 0), pady=3)
         
         social_group.columnconfigure(1, weight=1)
         
@@ -420,217 +312,73 @@ class KartvizitQRApp:
         left_frame.columnconfigure(1, weight=1)
         right_frame.columnconfigure(1, weight=1)
     
-    def add_telefon_field(self):
-        """Yeni telefon alanı ekler"""
-        if self.telefon_count >= 5:
-            messagebox.showwarning("Uyarı", "En fazla 5 telefon numarası ekleyebilirsiniz!")
-            return
+    def create_row_group(self, parent, kind):
+        """Çoğaltılabilir alan grubunu sabit satırları ve ekleme butonuyla oluşturur"""
+        config = ROW_KINDS[kind]
+        group = ttk.LabelFrame(parent, text=config["title"], padding="10")
+        group.columnconfigure(0, weight=1)
+        self.row_groups[kind] = {'group': group, 'rows': []}
         
-        self.telefon_count += 1
+        for type_name in config["defaults"]:
+            self.create_row(kind, type_name)
         
-        # Yeni telefon alanı oluştur
-        row_num = (self.telefon_count - 1) * 2 + 2
-        
-        # Label
-        tel_label = ttk.Label(self.telefon_group, text=f"Telefon {self.telefon_count}:", font=("Arial", 9, "bold"))
-        tel_label.grid(row=row_num, column=0, sticky=tk.W, pady=(10, 2))
-        
-        # Ana frame
-        tel_frame = ttk.Frame(self.telefon_group)
-        tel_frame.grid(row=row_num + 1, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        # Tip seçimi
-        telefon_type_var = tk.StringVar(value="Cep")
-        tel_combo = ttk.Combobox(tel_frame, textvariable=telefon_type_var, 
-                    values=["Cep", "İş", "Ev", "Ana", "Ev Fax", "İş Fax", "Diğer"], state="readonly", width=8)
-        tel_combo.grid(row=0, column=0, padx=(0, 5))
-        
-        # Telefon girişi
-        telefon_var = tk.StringVar()
-        tel_entry = ttk.Entry(tel_frame, textvariable=telefon_var, width=18)
-        tel_entry.grid(row=0, column=1, sticky=(tk.W, tk.E), padx=(0, 5))
-        tel_entry.bind('<FocusOut>', lambda e: self.format_phone_entry(e, telefon_var))
-        tel_entry.bind('<Return>', lambda e: self.format_phone_entry(e, telefon_var))
-        
-        # Silme butonu
-        def remove_telefon():
-            self.remove_telefon_field(self.telefon_count, tel_label, tel_frame, telefon_var, telefon_type_var)
-        
-        tel_remove_btn = ttk.Button(tel_frame, text="🗑️", width=3, command=remove_telefon)
-        tel_remove_btn.grid(row=0, column=2)
-        
-        # Değişkenleri kaydet
-        self.telefon_vars.append((telefon_var, telefon_type_var))
-        self.dynamic_telefon_widgets.append({
-            'count': self.telefon_count,
-            'label': tel_label,
-            'frame': tel_frame,
-            'var': telefon_var,
-            'type_var': telefon_type_var
-        })
-        
-        tel_frame.columnconfigure(1, weight=1)
-        
-        # + butonu pozisyonunu güncelle
-        for widget in self.telefon_group.winfo_children():
-            if isinstance(widget, ttk.Button) and "+ Telefon" in widget.cget("text"):
-                widget.grid(row=row_num + 2, column=0, pady=(10, 0))
-                break
+        self.row_groups[kind]['add_button'] = ttk.Button(
+            group, text=f"+ {config['label']} Ekle", command=lambda: self.add_row(kind), width=15)
+        self.place_rows(kind)
+        return group
     
-    def remove_telefon_field(self, field_count, label_widget, frame_widget, var, type_var):
-        """Telefon alanını siler"""
-        # Widget'ları sil
-        label_widget.destroy()
-        frame_widget.destroy()
+    def create_row(self, kind, type_name, removable=False):
+        """Tip seçimi ve giriş alanından oluşan bir satır oluşturur"""
+        group = self.row_groups[kind]['group']
+        label = ttk.Label(group, font=("Arial", 9, "bold"))
+        frame = ttk.Frame(group)
+        frame.columnconfigure(1, weight=1)
         
-        # Değişkenleri listelerden çıkar
-        if (var, type_var) in self.telefon_vars:
-            self.telefon_vars.remove((var, type_var))
+        type_var = tk.StringVar(value=type_name)
+        ttk.Combobox(frame, textvariable=type_var, values=list(ROW_KINDS[kind]["types"]),
+                    state="readonly", width=8).grid(row=0, column=0, padx=(0, 5))
         
-        # Dynamic widgets listesinden çıkar
-        self.dynamic_telefon_widgets = [w for w in self.dynamic_telefon_widgets if w['count'] != field_count]
+        var = tk.StringVar()
+        entry = ttk.Entry(frame, textvariable=var, width=18 if removable else 22)
+        entry.grid(row=0, column=1, sticky=(tk.W, tk.E), padx=(0, 5) if removable else 0)
+        if kind == "telefon":
+            entry.bind('<FocusOut>', lambda e: self.format_phone_entry(var))
+            entry.bind('<Return>', lambda e: self.format_phone_entry(var))
         
-        self.telefon_count -= 1
-        
-    def add_email_field(self):
-        """Yeni email alanı ekler"""
-        if self.email_count >= 5:
-            messagebox.showwarning("Uyarı", "En fazla 5 e-posta adresi ekleyebilirsiniz!")
-            return
-            
-        self.email_count += 1
-        
-        # Yeni email alanı oluştur
-        row_num = (self.email_count - 1) * 2 + 2
-        
-        # Label
-        email_label = ttk.Label(self.email_group, text=f"E-posta {self.email_count}:", font=("Arial", 9, "bold"))
-        email_label.grid(row=row_num, column=0, sticky=tk.W, pady=(10, 2))
-        
-        # Ana frame
-        email_frame = ttk.Frame(self.email_group)
-        email_frame.grid(row=row_num + 1, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        # Tip seçimi
-        email_type_var = tk.StringVar(value="Kişisel")
-        email_combo = ttk.Combobox(email_frame, textvariable=email_type_var,
-                    values=["İş", "Kişisel", "Okul", "iCloud", "Diğer"], state="readonly", width=8)
-        email_combo.grid(row=0, column=0, padx=(0, 5))
-        
-        # Email girişi
-        email_var = tk.StringVar()
-        email_entry = ttk.Entry(email_frame, textvariable=email_var, width=18)
-        email_entry.grid(row=0, column=1, sticky=(tk.W, tk.E), padx=(0, 5))
-        
-        # Silme butonu
-        def remove_email():
-            self.remove_email_field(self.email_count, email_label, email_frame, email_var, email_type_var)
-        
-        email_remove_btn = ttk.Button(email_frame, text="🗑️", width=3, command=remove_email)
-        email_remove_btn.grid(row=0, column=2)
-        
-        # Değişkenleri kaydet
-        self.email_vars.append((email_var, email_type_var))
-        self.dynamic_email_widgets.append({
-            'count': self.email_count,
-            'label': email_label,
-            'frame': email_frame,
-            'var': email_var,
-            'type_var': email_type_var
-        })
-        
-        email_frame.columnconfigure(1, weight=1)
-        
-        # + butonu pozisyonunu güncelle
-        for widget in self.email_group.winfo_children():
-            if isinstance(widget, ttk.Button) and "+ E-posta" in widget.cget("text"):
-                widget.grid(row=row_num + 2, column=0, pady=(10, 0))
-                break
+        row = {'label': label, 'frame': frame, 'var': var, 'type_var': type_var}
+        if removable:
+            ttk.Button(frame, text="🗑️", width=3, command=lambda: self.remove_row(kind, row)).grid(row=0, column=2)
+        self.row_groups[kind]['rows'].append(row)
     
-    def remove_email_field(self, field_count, label_widget, frame_widget, var, type_var):
-        """Email alanını siler"""
-        # Widget'ları sil
-        label_widget.destroy()
-        frame_widget.destroy()
-        
-        # Değişkenleri listelerden çıkar
-        if (var, type_var) in self.email_vars:
-            self.email_vars.remove((var, type_var))
-        
-        # Dynamic widgets listesinden çıkar
-        self.dynamic_email_widgets = [w for w in self.dynamic_email_widgets if w['count'] != field_count]
-        
-        self.email_count -= 1
-        
-    def add_website_field(self):
-        """Yeni website alanı ekler"""
-        if self.website_count >= 6:
-            messagebox.showwarning("Uyarı", "En fazla 6 website adresi ekleyebilirsiniz!")
-            return
-            
-        self.website_count += 1
-        
-        # Yeni website alanı oluştur
-        row_num = (self.website_count - 1) * 2 + 2
-        
-        # Label
-        web_label = ttk.Label(self.website_group, text=f"Website {self.website_count}:", font=("Arial", 9, "bold"))
-        web_label.grid(row=row_num, column=0, sticky=tk.W, pady=(10, 2))
-        
-        # Ana frame
-        web_frame = ttk.Frame(self.website_group)
-        web_frame.grid(row=row_num + 1, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
-        
-        # Tip seçimi
-        website_type_var = tk.StringVar(value="Diğer")
-        web_combo = ttk.Combobox(web_frame, textvariable=website_type_var, 
-                    values=["Ana", "İş", "Kişisel", "Blog", "Diğer"], state="readonly", width=8)
-        web_combo.grid(row=0, column=0, padx=(0, 5))
-        
-        # Website girişi
-        website_var = tk.StringVar()
-        web_entry = ttk.Entry(web_frame, textvariable=website_var, width=18)
-        web_entry.grid(row=0, column=1, sticky=(tk.W, tk.E), padx=(0, 5))
-        
-        # Silme butonu
-        def remove_website():
-            self.remove_website_field(self.website_count, web_label, web_frame, website_var, website_type_var)
-        
-        web_remove_btn = ttk.Button(web_frame, text="🗑️", width=3, command=remove_website)
-        web_remove_btn.grid(row=0, column=2)
-        
-        # Değişkenleri kaydet
-        self.website_vars.append((website_var, website_type_var))
-        self.dynamic_website_widgets.append({
-            'count': self.website_count,
-            'label': web_label,
-            'frame': web_frame,
-            'var': website_var,
-            'type_var': website_type_var
-        })
-        
-        web_frame.columnconfigure(1, weight=1)
-        
-        # + butonu pozisyonunu güncelle
-        for widget in self.website_group.winfo_children():
-            if isinstance(widget, ttk.Button) and "+ Website" in widget.cget("text"):
-                widget.grid(row=row_num + 2, column=0, pady=(10, 0))
-                break
+    def place_rows(self, kind):
+        """Satırları sırayla numaralandırıp yerleştirir, ekleme butonunu sona koyar"""
+        rows = self.row_groups[kind]['rows']
+        for i, row in enumerate(rows):
+            row['label'].config(text=f"{ROW_KINDS[kind]['label']} {i + 1}:")
+            row['label'].grid(row=i * 2, column=0, sticky=tk.W, pady=(10, 2) if i else 2)
+            row['frame'].grid(row=i * 2 + 1, column=0, columnspan=2, sticky=(tk.W, tk.E), pady=2)
+        self.row_groups[kind]['add_button'].grid(row=len(rows) * 2, column=0, pady=(10, 0))
     
-    def remove_website_field(self, field_count, label_widget, frame_widget, var, type_var):
-        """Website alanını siler"""
-        # Widget'ları sil
-        label_widget.destroy()
-        frame_widget.destroy()
-        
-        # Değişkenleri listelerden çıkar
-        if (var, type_var) in self.website_vars:
-            self.website_vars.remove((var, type_var))
-        
-        # Dynamic widgets listesinden çıkar
-        self.dynamic_website_widgets = [w for w in self.dynamic_website_widgets if w['count'] != field_count]
-        
-        self.website_count -= 1
+    def add_row(self, kind):
+        """Yeni satır ekler"""
+        config = ROW_KINDS[kind]
+        if len(self.row_groups[kind]['rows']) >= config["limit"]:
+            messagebox.showwarning("Uyarı", f"En fazla {config['limit']} {config['limit_text']} ekleyebilirsiniz!")
+            return
+        self.create_row(kind, config["extra"], removable=True)
+        self.place_rows(kind)
+    
+    def remove_row(self, kind, row):
+        """Satırı siler"""
+        row['label'].destroy()
+        row['frame'].destroy()
+        self.row_groups[kind]['rows'].remove(row)
+        self.place_rows(kind)
+    
+    def row_values(self, kind):
+        """Dolu satırları (değer, tip) olarak döner"""
+        values = [(row['var'].get().strip(), row['type_var'].get()) for row in self.row_groups[kind]['rows']]
+        return [(value, type_name) for value, type_name in values if value]
     
     def get_user_info(self):
         """Kullanıcı bilgilerini toplar"""
@@ -644,38 +392,15 @@ class KartvizitQRApp:
         
         # Telefon bilgileri
         telefonlar = []
-        for tel_var, tel_type_var in self.telefon_vars:
-            tel_no = tel_var.get().strip()
-            if tel_no:
-                try:
-                    # Telefon numarasını doğrula ve formatla
-                    formatted_phone = self.validate_turkish_phone(tel_no)
-                    telefonlar.append((formatted_phone, tel_type_var.get()))
-                except ValueError as e:
-                    messagebox.showerror("Telefon Format Hatası", 
-                        f"Geçersiz telefon numarası: {tel_no}\n{str(e)}\n\n"
-                        f"Doğru format: +905551234567 veya 5551234567")
-                    return
-        
-        # Email bilgileri
-        emailler = []
-        for email_var, email_type_var in self.email_vars:
-            email = email_var.get().strip()
-            if email:
-                emailler.append((email, email_type_var.get()))
-        
-        # Website bilgileri
-        websiteler = []
-        for web_var, web_type_var in self.website_vars:
-            website = web_var.get().strip()
-            if website:
-                websiteler.append((website, web_type_var.get()))
-        
-        # Sosyal medya
-        linkedin = self.linkedin_var.get().strip()
-        github = self.github_var.get().strip()
-        twitter = self.twitter_var.get().strip()
-        instagram = self.instagram_var.get().strip()
+        for tel_no, tel_type in self.row_values("telefon"):
+            try:
+                # Telefon numarasını doğrula ve formatla
+                telefonlar.append((self.validate_turkish_phone(tel_no), tel_type))
+            except ValueError as e:
+                messagebox.showerror("Telefon Format Hatası", 
+                    f"Geçersiz telefon numarası: {tel_no}\n{str(e)}\n\n"
+                    f"Doğru format: +905551234567 veya 5551234567")
+                return None
         
         user_info = {
             'name': name,
@@ -685,265 +410,107 @@ class KartvizitQRApp:
             'org': org,
             'address': address,
             'phones': telefonlar,
-            'emails': emailler,
-            'websites': websiteler,
-            'linkedin': linkedin,
-            'github': github,
-            'twitter': twitter,
-            'instagram': instagram
+            'emails': self.row_values("email"),
+            'websites': self.row_values("website")
         }
+        for network, var in self.social_vars.items():
+            user_info[network] = var.get().strip()
         
         return user_info
     
-    def create_vcard(self, user_info, simple_mode=False):
-        """vCard formatında string oluşturur"""
-        if simple_mode:
-            return self.create_simple_vcard(user_info)
-        
-        vcard_lines = ['BEGIN:VCARD', 'VERSION:3.0']
-        
-        # Ad bilgisi
+    def vcard_header(self, user_info):
+        """Tam ve basit vCard'ın ortak satırları: ad, unvan, organizasyon"""
+        lines = ['BEGIN:VCARD', 'VERSION:3.0']
         if user_info['name']:
             # iPhone için TITLE field ekle
             if user_info['title']:
-                vcard_lines.append(f"TITLE:{user_info['title']}")
-            vcard_lines.append(f"FN:{user_info['name']}")
+                lines.append(f"TITLE:{user_info['title']}")
+            lines.append(f"FN:{user_info['name']}")
             # Düzgün N field formatı: Soyad;Ad;Orta Ad;Ön ek;Son ek
-            if user_info.get('first_name') and user_info.get('last_name'):
-                vcard_lines.append(f"N:{user_info['last_name']};{user_info['first_name']};;;")
+            if user_info['first_name'] and user_info['last_name']:
+                lines.append(f"N:{user_info['last_name']};{user_info['first_name']};;;")
             else:
-                vcard_lines.append(f"N:{user_info['name']};;;;")
-        
-        # Organizasyon
+                lines.append(f"N:{user_info['name']};;;;")
         if user_info['org']:
-            vcard_lines.append(f"ORG:{user_info['org']}")
-        
-        # Telefon numaraları
+            lines.append(f"ORG:{user_info['org']}")
+        return lines
+    
+    def social_urls(self, user_info):
+        """Dolu sosyal medya profillerini (ağ, adres) olarak döner"""
+        return [(network, full_url(user_info[network], base))
+                for network, (_, base) in SOCIAL_NETWORKS.items() if user_info[network]]
+    
+    def create_vcard(self, user_info):
+        """Tüm alanları içeren vCard metnini oluşturur"""
+        lines = self.vcard_header(user_info)
         for phone, phone_type in user_info['phones']:
-            if phone:
-                type_map = {
-                    "Cep": "CELL",
-                    "İş": "WORK",
-                    "Ev": "HOME",
-                    "Ana": "MAIN",
-                    "Ev Fax": "HOME,FAX",
-                    "İş Fax": "WORK,FAX",
-                    "Diğer": "VOICE"
-                }
-                vcard_type = type_map.get(phone_type, "VOICE")
-                vcard_lines.append(f"TEL;TYPE={vcard_type}:{phone}")
-        
-        # Email adresleri
+            lines.append(f"TEL;TYPE={PHONE_TYPES[phone_type]}:{phone}")
         for email, email_type in user_info['emails']:
-            if email:
-                type_map = {
-                    "İş": "WORK",
-                    "Kişisel": "HOME",
-                    "Okul": "WORK",
-                    "iCloud": "HOME",
-                    "Diğer": "INTERNET"
-                }
-                vcard_type = type_map.get(email_type, "INTERNET")
-                vcard_lines.append(f"EMAIL;TYPE={vcard_type}:{email}")
-        
-        # Website adresleri
+            lines.append(f"EMAIL;TYPE={EMAIL_TYPES[email_type]}:{email}")
         for website, web_type in user_info['websites']:
-            if website:
-                if not website.startswith(('http://', 'https://')):
-                    website = 'https://' + website
-                
-                # Website tipine göre etiketle
-                type_map = {
-                    "Ana": "HOME",
-                    "İş": "WORK", 
-                    "Kişisel": "HOME",
-                    "Blog": "BLOG",
-                    "Diğer": "OTHER"
-                }
-                vcard_type = type_map.get(web_type, "OTHER")
-                vcard_lines.append(f"URL;TYPE={vcard_type}:{website}")
-        
-        # Adres
+            lines.append(f"URL;TYPE={WEBSITE_TYPES[web_type]}:{full_url(website)}")
         if user_info['address']:
-            vcard_lines.append(f"ADR:;;{user_info['address']};;;;")
-        
+            lines.append(f"ADR:;;{user_info['address']};;;;")
         # Sosyal medya profilleri (iPhone uyumlu)
-        if user_info['linkedin']:
-            if not user_info['linkedin'].startswith(('http://', 'https://')):
-                linkedin_url = f"https://linkedin.com/in/{user_info['linkedin']}"
-            else:
-                linkedin_url = user_info['linkedin']
-            vcard_lines.append(f"X-SOCIALPROFILE;TYPE=linkedin:{linkedin_url}")
-        
-        if user_info['github']:
-            if not user_info['github'].startswith(('http://', 'https://')):
-                github_url = f"https://github.com/{user_info['github']}"
-            else:
-                github_url = user_info['github']
-            vcard_lines.append(f"X-SOCIALPROFILE;TYPE=github:{github_url}")
-        
-        if user_info['twitter']:
-            if not user_info['twitter'].startswith(('http://', 'https://')):
-                twitter_url = f"https://twitter.com/{user_info['twitter']}"
-            else:
-                twitter_url = user_info['twitter']
-            vcard_lines.append(f"X-SOCIALPROFILE;TYPE=twitter:{twitter_url}")
-        
-        if user_info['instagram']:
-            if not user_info['instagram'].startswith(('http://', 'https://')):
-                instagram_url = f"https://instagram.com/{user_info['instagram']}"
-            else:
-                instagram_url = user_info['instagram']
-            vcard_lines.append(f"X-SOCIALPROFILE;TYPE=instagram:{instagram_url}")
-        
-        vcard_lines.append('END:VCARD')
-        return '\n'.join(vcard_lines)
+        for network, url in self.social_urls(user_info):
+            lines.append(f"X-SOCIALPROFILE;TYPE={network}:{url}")
+        lines.append('END:VCARD')
+        return '\n'.join(lines)
     
     def create_simple_vcard(self, user_info):
-        """Basit vCard formatında string oluşturur (küçük QR kodlar için)"""
-        vcard_lines = ['BEGIN:VCARD', 'VERSION:3.0']
-        
-        # Ad bilgisi (zorunlu)
-        if user_info['name']:
-            # Title alanını ekle
-            if user_info['title']:
-                vcard_lines.append(f"TITLE:{user_info['title']}")
-            vcard_lines.append(f"FN:{user_info['name']}")
-            # Basit modda da düzgün N field
-            if user_info.get('first_name') and user_info.get('last_name'):
-                vcard_lines.append(f"N:{user_info['last_name']};{user_info['first_name']};;;")
-            else:
-                vcard_lines.append(f"N:{user_info['name']};;;;")
-        
-        # Sadece organizasyon (varsa)
-        if user_info['org']:
-            vcard_lines.append(f"ORG:{user_info['org']}")
-        
-        # İlk iki telefon (tip olmadan)
-        for i, (phone, phone_type) in enumerate(user_info['phones'][:2]):
-            if phone:
-                vcard_lines.append(f"TEL:{phone}")
-        
-        # İlk iki email (tip olmadan)
-        for i, (email, email_type) in enumerate(user_info['emails'][:2]):
-            if email:
-                vcard_lines.append(f"EMAIL:{email}")
-        
-        # Sadece ilk website (tip olmadan, kısa format)
-        if user_info['websites']:
-            first_website = user_info['websites'][0][0]
-            if not first_website.startswith(('http://', 'https://')):
-                first_website = 'https://' + first_website
-            vcard_lines.append(f"URL:{first_website}")
-        
-        # Sosyal medya profilleri ekle (basit format)
-        if user_info['linkedin']:
-            if not user_info['linkedin'].startswith(('http://', 'https://')):
-                linkedin_url = f"https://linkedin.com/in/{user_info['linkedin']}"
-            else:
-                linkedin_url = user_info['linkedin']
-            vcard_lines.append(f"URL:{linkedin_url}")
-        
-        if user_info['github']:
-            if not user_info['github'].startswith(('http://', 'https://')):
-                github_url = f"https://github.com/{user_info['github']}"
-            else:
-                github_url = user_info['github']
-            vcard_lines.append(f"URL:{github_url}")
-        
-        if user_info['twitter']:
-            if not user_info['twitter'].startswith(('http://', 'https://')):
-                twitter_url = f"https://twitter.com/{user_info['twitter']}"
-            else:
-                twitter_url = user_info['twitter']
-            vcard_lines.append(f"URL:{twitter_url}")
-        
-        if user_info['instagram']:
-            if not user_info['instagram'].startswith(('http://', 'https://')):
-                instagram_url = f"https://instagram.com/{user_info['instagram']}"
-            else:
-                instagram_url = user_info['instagram']
-            vcard_lines.append(f"URL:{instagram_url}")
-        
-        vcard_lines.append('END:VCARD')
-        return '\n'.join(vcard_lines)
+        """Basit vCard metnini oluşturur (küçük QR kodlar için, tip bilgisi ve adres olmadan)"""
+        lines = self.vcard_header(user_info)
+        lines += [f"TEL:{phone}" for phone, _ in user_info['phones'][:2]]
+        lines += [f"EMAIL:{email}" for email, _ in user_info['emails'][:2]]
+        lines += [f"URL:{full_url(website)}" for website, _ in user_info['websites'][:1]]
+        lines += [f"URL:{url}" for _, url in self.social_urls(user_info)]
+        lines.append('END:VCARD')
+        return '\n'.join(lines)
     
     def create_mecard(self, user_info):
         """MECARD formatında string oluşturur (en basit format)"""
-        mecard_parts = []
-        
-        # Ad bilgisi
+        parts = []
         if user_info['name']:
-            mecard_parts.append(f"N:{user_info['name']}")
-        
-        # Organizasyon
+            parts.append(f"N:{user_info['name']}")
         if user_info['org']:
-            mecard_parts.append(f"ORG:{user_info['org']}")
-        
-        # İlk telefon
-        if user_info['phones']:
-            first_phone = user_info['phones'][0][0]
-            mecard_parts.append(f"TEL:{first_phone}")
-        
-        # İlk email
-        if user_info['emails']:
-            first_email = user_info['emails'][0][0]
-            mecard_parts.append(f"EMAIL:{first_email}")
-        
-        # İlk website
-        if user_info['websites']:
-            first_website = user_info['websites'][0][0]
-            if not first_website.startswith(('http://', 'https://')):
-                first_website = 'https://' + first_website
-            mecard_parts.append(f"URL:{first_website}")
-        
-        return f"MECARD:{';'.join(mecard_parts)};;"
+            parts.append(f"ORG:{user_info['org']}")
+        # Her türden sadece ilk değer
+        parts += [f"TEL:{phone}" for phone, _ in user_info['phones'][:1]]
+        parts += [f"EMAIL:{email}" for email, _ in user_info['emails'][:1]]
+        parts += [f"URL:{full_url(website)}" for website, _ in user_info['websites'][:1]]
+        return f"MECARD:{';'.join(parts)};;"
+    
+    def get_kartvizit_folder(self):
+        """Kartvizitlerim klasörünün yolunu döner (zaten seçiliyse iç içe eklemez)"""
+        folder = os.path.normpath(self.folder_var.get())
+        if os.path.basename(folder) == "Kartvizitlerim":
+            return folder
+        return os.path.join(folder, "Kartvizitlerim")
     
     def create_qr_code(self):
         """QR kod oluşturur ve tüm formatları üretir"""
         try:
             user_info = self.get_user_info()
+            if user_info is None:  # Geçersiz telefon, kullanıcı zaten uyarıldı
+                return
             
             # Kontrol: En az ad bilgisi olmalı
             if not user_info['name'] or (not user_info['first_name'] and not user_info['last_name']):
                 messagebox.showwarning("Uyarı", "Lütfen en az 'Ad' veya 'Soyad' alanını doldurun!")
                 return
             
-            # vCard içerik optimizasyonu - basit veriler için küçük boyutlar
-            # Veri karmaşıklığını değerlendir
-            total_fields = 0
-            if user_info['name']: total_fields += 1
-            if user_info['title']: total_fields += 1
-            if user_info['org']: total_fields += 1
-            if user_info['address']: total_fields += 1
-            total_fields += len([p for p, _ in user_info['phones'] if p])
-            total_fields += len([e for e, _ in user_info['emails'] if e])
-            total_fields += len([w for w, _ in user_info['websites'] if w])
-            if user_info['linkedin']: total_fields += 1
-            if user_info['github']: total_fields += 1
-            if user_info['twitter']: total_fields += 1
-            if user_info['instagram']: total_fields += 1
-            
-            # İçerik türlerine göre format seçimi
-            use_mecard = False
-            use_simple_vcard = False
-            
-            # MECARD kullan: çok basit veriler (sadece ad+telefon+email)
-            if (total_fields <= 4 and not user_info['address'] and 
-                not user_info['linkedin'] and not user_info['github'] and 
-                not user_info['twitter'] and not user_info['instagram']):
-                use_mecard = True
-            # Basit vCard kullan: orta karmaşıklık
-            elif total_fields <= 7:
-                use_simple_vcard = True
-            
-            # Küçük boyutlar için içerik oluştur
-            if use_mecard:
+            # Küçük baskı için içerik: veri azsa MECARD, değilse basit vCard
+            has_social = any(user_info[network] for network in SOCIAL_NETWORKS)
+            total_fields = (
+                sum(bool(user_info[key]) for key in ('name', 'title', 'org', 'address', *SOCIAL_NETWORKS))
+                + len(user_info['phones']) + len(user_info['emails']) + len(user_info['websites'])
+            )
+            if total_fields <= 4 and not user_info['address'] and not has_social:
                 compact_content = self.create_mecard(user_info)
-            elif use_simple_vcard:
-                compact_content = self.create_vcard(user_info, simple_mode=True)
+                compact_note = "MECARD formatı kullanıldı (en basit)"
             else:
-                compact_content = self.create_vcard(user_info, simple_mode=True)
+                compact_content = self.create_simple_vcard(user_info)
+                compact_note = f"{'basitleştirilmiş' if total_fields <= 7 else 'sadeleştirilmiş'} vCard kullanıldı"
             
             # vCard oluştur (tam özellikli)
             vcard_content = self.create_vcard(user_info)
@@ -962,8 +529,7 @@ class KartvizitQRApp:
             base_filename = f"QR_Kartvizit_{safe_name}_{timestamp}"
             
             # Ana klasör
-            main_folder = self.folder_var.get()
-            kartvizit_folder = os.path.join(main_folder, "Kartvizitlerim")
+            kartvizit_folder = self.get_kartvizit_folder()
             
             # Kişi bazında alt klasör oluştur (Ad Soyad)
             person_folder_name = safe_name
@@ -979,124 +545,59 @@ class KartvizitQRApp:
             
             # Klasörleri oluştur
             for folder_path in folders.values():
-                if not os.path.exists(folder_path):
-                    os.makedirs(folder_path)
+                os.makedirs(folder_path, exist_ok=True)
+            
+            # Tam içerikli matrisler: M seviyesi 1cm PNG ve SVG, H seviyesi 2cm ve HD PNG için ortak
+            qr_medium = encode_qr(vcard_content, qrcode.constants.ERROR_CORRECT_M)
+            qr_high = encode_qr(vcard_content, qrcode.constants.ERROR_CORRECT_H)
             
             # 1. PNG QR Kod (1cm boyut - mobil için)
-            qr_mobile = qrcode.QRCode(
-                version=1,
-                error_correction=qrcode.constants.ERROR_CORRECT_M,
-                box_size=1,  # 1cm için küçük boyut
-                border=1,
-            )
-            qr_mobile.add_data(vcard_content)
-            qr_mobile.make(fit=True)
-            qr_image_mobile = qr_mobile.make_image(fill_color="black", back_color="white")
-            
             png_path = os.path.join(folders['png'], f"{base_filename}_1cm.png")
-            qr_image_mobile.save(png_path)
+            render_qr(qr_medium, box_size=1, border=1).save(png_path)
             
             # 2. PNG QR Kod (2cm boyut - baskı için)
-            qr_print = qrcode.QRCode(
-                version=1,
-                error_correction=qrcode.constants.ERROR_CORRECT_H,  # Yüksek hata düzeltme
-                box_size=2,  # 2cm baskı boyutu
-                border=2,
-            )
-            qr_print.add_data(vcard_content)
-            qr_print.make(fit=True)
-            qr_image_print = qr_print.make_image(fill_color="black", back_color="white")
-            
             print_png_path = os.path.join(folders['print'], f"{base_filename}_Baski_2cm.png")
-            qr_image_print.save(print_png_path)
+            render_qr(qr_high, box_size=2, border=2).save(print_png_path)
             
             # Yüksek kaliteli 1.5cm baskı - basitleştirilmiş içerik
             print_1_5cm_path = None
             if PIL_AVAILABLE:
                 try:
-                    dpi_base = 1200  # Çok yüksek çözünürlük (600'den 1200'e)
-                    size_cm = 1.5
-                    inches = size_cm / 2.54
-                    target_px = int(round(inches * dpi_base))
+                    dpi = 1200
+                    target_px = round(1.5 / 2.54 * dpi)
+                    border = 2
                     
-                    # Küçük boyutlar için optimized içerik kullan
-                    content_to_use = compact_content
+                    # L seviyesi daha az modül üretir
+                    qr_compact = encode_qr(compact_content, qrcode.constants.ERROR_CORRECT_L)
+                    qr_compact.border = border
+                    modules_total = len(qr_compact.get_matrix())  # kenarlık dahil
                     
-                    # Debug: İçerik uzunluğunu kontrol et
-                    print(f"1.5cm QR için içerik uzunluğu: {len(content_to_use)} karakter")
-                    print(f"İçerik: {content_to_use[:100]}...")  # İlk 100 karakteri göster
+                    # Modül boyutunu hedefe göre ayarla ve kanvasa ortala
+                    box_size = target_px // modules_total
+                    pad = (target_px - modules_total * box_size) // 2
+                    out_img = Image.new("RGB", (target_px, target_px), "white")
+                    out_img.paste(render_qr(qr_compact, box_size, border).convert("RGB"), (pad, pad))
                     
-                    qr_hq = qrcode.QRCode(
-                        version=1,
-                        error_correction=qrcode.constants.ERROR_CORRECT_L,  # L seviyesi daha az modül
-                        box_size=1,
-                        border=2,  # Daha küçük border
-                    )
-                    qr_hq.add_data(content_to_use)
-                    qr_hq.make(fit=True)
-                    matrix_size = len(qr_hq.get_matrix())
-                    modules_total = matrix_size + 2 * qr_hq.border
-                    
-                    if modules_total > target_px:
-                        # 1 px/modül ile üret, fiziksel boyutu DPI ile tuttur
-                        qr_hq.box_size = 1
-                        img = qr_hq.make_image(fill_color="black", back_color="white")
-                        qr_px = modules_total * qr_hq.box_size
-                        dpi_needed = int(round(qr_px / inches))
-                        out_img = img.convert("RGB")
-                        dpi_to_use = max(dpi_needed, dpi_base)
-                    else:
-                        # Modül boyutunu hedefe göre ayarla ve kanvasa ortala
-                        box_size = max(2, target_px // modules_total)  # En az 2 piksel per modül
-                        qr_hq.box_size = box_size
-                        img = qr_hq.make_image(fill_color="black", back_color="white")
-                        qr_px = modules_total * box_size
-                        from PIL import Image as _PILImage
-                        out_img = _PILImage.new("RGB", (target_px, target_px), "white")
-                        pad_left = (target_px - qr_px) // 2
-                        pad_top = (target_px - qr_px) // 2
-                        out_img.paste(img.convert("RGB"), (pad_left, pad_top))
-                        dpi_to_use = dpi_base
-                    
-                    print_1_5cm_path = os.path.join(folders['print'], f"{base_filename}_Baski_1.5cm.png")
-                    out_img.save(print_1_5cm_path, dpi=(dpi_to_use, dpi_to_use))
+                    path = os.path.join(folders['print'], f"{base_filename}_Baski_1.5cm.png")
+                    out_img.save(path, dpi=(dpi, dpi))
+                    print_1_5cm_path = path
                 except Exception:
-                    print_1_5cm_path = None
+                    pass  # 1.5cm başarısız olursa devam et
             
             # 3. Yüksek Çözünürlük PNG (300 DPI baskı kalitesi)
-            qr_hd = qrcode.QRCode(
-                version=1,
-                error_correction=qrcode.constants.ERROR_CORRECT_H,
-                box_size=10,  # Yüksek çözünürlük
-                border=4,
-            )
-            qr_hd.add_data(vcard_content)
-            qr_hd.make(fit=True)
-            qr_image_hd = qr_hd.make_image(fill_color="black", back_color="white")
-            
             hd_png_path = os.path.join(folders['print'], f"{base_filename}_HD_300DPI.png")
-            qr_image_hd.save(hd_png_path)
+            render_qr(qr_high, box_size=10, border=4).save(hd_png_path)
             
             # 4. SVG QR Kod (vektörel - sonsuz ölçekleme)
+            svg_path = None
             try:
-                qr_svg = qrcode.QRCode(
-                    version=1,
-                    error_correction=qrcode.constants.ERROR_CORRECT_M,
-                    box_size=10,
-                    border=4,
-                    image_factory=qrcode.image.svg.SvgPathImage
-                )
-                qr_svg.add_data(vcard_content)
-                qr_svg.make(fit=True)
-                
-                svg_path = os.path.join(folders['svg'], f"{base_filename}.svg")
-                svg_img = qr_svg.make_image()
-                svg_img.save(svg_path)
+                path = os.path.join(folders['svg'], f"{base_filename}.svg")
+                render_qr(qr_medium, box_size=10, border=4,
+                          image_factory=qrcode.image.svg.SvgPathImage).save(path)
                 
                 # SVG'yi baskı klasörüne de kopyala
-                svg_print_path = os.path.join(folders['print'], f"{base_filename}_Vektorel.svg")
-                shutil.copy2(svg_path, svg_print_path)
-                
+                shutil.copy2(path, os.path.join(folders['print'], f"{base_filename}_Vektorel.svg"))
+                svg_path = path
             except Exception as svg_error:
                 print(f"SVG oluşturma hatası: {svg_error}")
                 # SVG başarısız olursa devam et
@@ -1112,53 +613,7 @@ class KartvizitQRApp:
             
             # 6. Bilgi dosyası oluştur (baskı klasöründe)
             info_path = os.path.join(folders['print'], f"{base_filename}_BILGI.txt")
-            with open(info_path, 'w', encoding='utf-8') as info_file:
-                info_file.write("QR KOD KARTVİZİT BİLGİLERİ\n")
-                info_file.write("=" * 50 + "\n\n")
-                info_file.write(f"Oluşturulma Tarihi: {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}\n")
-                info_file.write(f"Kişi Adı: {user_info['name']}\n")
-                if user_info['title']:
-                    info_file.write(f"Unvan: {user_info['title']}\n")
-                if user_info['org']:
-                    info_file.write(f"Organizasyon: {user_info['org']}\n")
-                
-                info_file.write(f"\nKLASÖR YAPISI:\n")
-                info_file.write("-" * 20 + "\n")
-                info_file.write(f"📁 Kartvizitlerim/\n")
-                info_file.write(f"  └── 📁 {person_folder_name}/\n")
-                info_file.write(f"      ├── 📁 PNG_Dosyalar/\n")
-                info_file.write(f"      ├── 📁 SVG_Dosyalar/\n")
-                info_file.write(f"      ├── 📁 VCF_Dosyalar/\n")
-                info_file.write(f"      └── 📁 Baski_Icin/\n")
-                
-                info_file.write("\nDOSYA AÇIKLAMALARI:\n")
-                info_file.write("-" * 30 + "\n")
-                info_file.write("• 1cm PNG: Mobil telefonlarda tarama için optimize\n")
-                info_file.write("• 2cm PNG: Kartvizit baskısı için standart boyut\n")
-                info_file.write("• 1.5cm PNG (Baskı): Basitleştirilmiş içerik, ultra yüksek DPI (1200) ile net baskı\n")
-                info_file.write("• HD PNG: 300 DPI yüksek kalite baskı\n")
-                info_file.write("• SVG: Vektörel format, sonsuz büyütme\n")
-                info_file.write("• VCF: Kişi bilgileri dosyası, telefonlara aktarım\n")
-                
-                # İçerik optimizasyon bilgisi ekle
-                info_file.write(f"\nİÇERİK OPTİMİZASYONU:\n")
-                info_file.write("-" * 25 + "\n")
-                if use_mecard:
-                    info_file.write("• Küçük QR kodlar için MECARD formatı kullanıldı (en basit)\n")
-                elif use_simple_vcard:
-                    info_file.write("• Küçük QR kodlar için basitleştirilmiş vCard kullanıldı\n")
-                else:
-                    info_file.write("• Küçük QR kodlar için sadeleştirilmiş vCard kullanıldı\n")
-                info_file.write(f"• Toplam alan sayısı: {total_fields}\n")
-                info_file.write("• Büyük QR kodlar tam özellikli vCard içerir\n")
-                
-                info_file.write("\nBAKSI ÖNERİLERİ:\n")
-                info_file.write("-" * 20 + "\n")
-                info_file.write("• Kartvizit: 2cm PNG kullanın\n")
-                info_file.write("• Küçük alan: 1.5cm PNG kullanın (ultra yüksek kalite)\n")
-                info_file.write("• Poster/Banner: HD PNG veya SVG kullanın\n")
-                info_file.write("• Dijital paylaşım: 1cm PNG kullanın\n")
-                info_file.write("• Profesyonel baskı: SVG formatını tercih edin\n")
+            self.write_info_file(info_path, user_info, person_folder_name, compact_note, total_fields)
             
             # Ana referans dosyasını güncelle
             self.current_qr_path = png_path
@@ -1172,7 +627,7 @@ class KartvizitQRApp:
                 f"🖨️ Baskı PNG: {os.path.basename(print_png_path)}",
                 f"🖨️ Baskı PNG (1.5cm): {os.path.basename(print_1_5cm_path)}" if print_1_5cm_path else "🖨️ Baskı PNG (1.5cm): Oluşturulamadı",
                 f"🎯 HD PNG: {os.path.basename(hd_png_path)}",
-                f"📐 SVG: {os.path.basename(svg_path) if 'svg_path' in locals() else 'Oluşturulamadı'}",
+                f"📐 SVG: {os.path.basename(svg_path) if svg_path else 'Oluşturulamadı'}",
                 f"📇 VCF: {os.path.basename(vcf_path)}",
                 f"📋 Bilgi: {os.path.basename(info_path)}"
             ]
@@ -1183,7 +638,7 @@ class KartvizitQRApp:
             
             messagebox.showinfo("Başarılı! 🎉", 
                 f"QR kod kartviziti tüm formatlarıyla oluşturuldu!\n\n"
-                f"� Kişi: {user_info['name']}\n"
+                f"👤 Kişi: {user_info['name']}\n"
                 f"📁 Kişi Klasörü: {person_folder}\n\n"
                 f"Oluşturulan Dosyalar:\n{files_text}\n\n"
                 f"💡 Baskı için '{person_folder_name}/Baski_Icin' klasörünü kontrol edin!")
@@ -1192,9 +647,53 @@ class KartvizitQRApp:
             messagebox.showerror("Hata", f"QR kod oluşturulurken hata oluştu:\n{str(e)}")
             self.status_label.config(text="Hata oluştu!", foreground="red")
     
+    def write_info_file(self, info_path, user_info, person_folder_name, compact_note, total_fields):
+        """Baskı klasörüne açıklama dosyasını yazar"""
+        with open(info_path, 'w', encoding='utf-8') as info_file:
+            info_file.write("QR KOD KARTVİZİT BİLGİLERİ\n")
+            info_file.write("=" * 50 + "\n\n")
+            info_file.write(f"Oluşturulma Tarihi: {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}\n")
+            info_file.write(f"Kişi Adı: {user_info['name']}\n")
+            if user_info['title']:
+                info_file.write(f"Unvan: {user_info['title']}\n")
+            if user_info['org']:
+                info_file.write(f"Organizasyon: {user_info['org']}\n")
+            
+            info_file.write(f"\nKLASÖR YAPISI:\n")
+            info_file.write("-" * 20 + "\n")
+            info_file.write(f"📁 Kartvizitlerim/\n")
+            info_file.write(f"  └── 📁 {person_folder_name}/\n")
+            info_file.write(f"      ├── 📁 PNG_Dosyalar/\n")
+            info_file.write(f"      ├── 📁 SVG_Dosyalar/\n")
+            info_file.write(f"      ├── 📁 VCF_Dosyalar/\n")
+            info_file.write(f"      └── 📁 Baski_Icin/\n")
+            
+            info_file.write("\nDOSYA AÇIKLAMALARI:\n")
+            info_file.write("-" * 30 + "\n")
+            info_file.write("• 1cm PNG: Mobil telefonlarda tarama için optimize\n")
+            info_file.write("• 2cm PNG: Kartvizit baskısı için standart boyut\n")
+            info_file.write("• 1.5cm PNG (Baskı): Basitleştirilmiş içerik, ultra yüksek DPI (1200) ile net baskı\n")
+            info_file.write("• HD PNG: 300 DPI yüksek kalite baskı\n")
+            info_file.write("• SVG: Vektörel format, sonsuz büyütme\n")
+            info_file.write("• VCF: Kişi bilgileri dosyası, telefonlara aktarım\n")
+            
+            info_file.write("\nİÇERİK OPTİMİZASYONU:\n")
+            info_file.write("-" * 25 + "\n")
+            info_file.write(f"• Küçük QR kodlar için {compact_note}\n")
+            info_file.write(f"• Toplam alan sayısı: {total_fields}\n")
+            info_file.write("• Büyük QR kodlar tam özellikli vCard içerir\n")
+            
+            info_file.write("\nBAKSI ÖNERİLERİ:\n")
+            info_file.write("-" * 20 + "\n")
+            info_file.write("• Kartvizit: 2cm PNG kullanın\n")
+            info_file.write("• Küçük alan: 1.5cm PNG kullanın (ultra yüksek kalite)\n")
+            info_file.write("• Poster/Banner: HD PNG veya SVG kullanın\n")
+            info_file.write("• Dijital paylaşım: 1cm PNG kullanın\n")
+            info_file.write("• Profesyonel baskı: SVG formatını tercih edin\n")
+    
     def save_qr_code(self):
         """QR kodunu farklı konuma kaydet"""
-        if not hasattr(self, 'current_qr_path') or not os.path.exists(self.current_qr_path):
+        if not self.current_qr_path or not os.path.exists(self.current_qr_path):
             messagebox.showwarning("Uyarı", "Önce QR kod oluşturun!")
             return
         
@@ -1215,23 +714,10 @@ class KartvizitQRApp:
             if folder:
                 try:
                     # Son oluşturulan kişi klasöründen tüm dosyaları kopyala
-                    if hasattr(self, 'last_person_folder') and os.path.exists(self.last_person_folder):
-                        person_name = os.path.basename(self.last_person_folder)
-                        target_folder = os.path.join(folder, f"{person_name}_Kartvizit_Kopyasi")
-                        shutil.copytree(self.last_person_folder, target_folder, dirs_exist_ok=True)
-                        messagebox.showinfo("Başarılı", f"Tüm dosyalar kopyalandı:\n{target_folder}")
-                    else:
-                        # Kartvizitlerim klasöründen tüm dosyaları kopyala (eski yöntem)
-                        main_folder = self.folder_var.get()
-                        kartvizit_folder = os.path.join(main_folder, "Kartvizitlerim")
-                        
-                        if os.path.exists(kartvizit_folder):
-                            target_folder = os.path.join(folder, "Kartvizitlerim_Kopyasi")
-                            shutil.copytree(kartvizit_folder, target_folder, dirs_exist_ok=True)
-                            messagebox.showinfo("Başarılı", f"Tüm dosyalar kopyalandı:\n{target_folder}")
-                        else:
-                            messagebox.showwarning("Uyarı", "Kaynak klasör bulunamadı!")
-                        
+                    person_name = os.path.basename(self.last_person_folder)
+                    target_folder = os.path.join(folder, f"{person_name}_Kartvizit_Kopyasi")
+                    shutil.copytree(self.last_person_folder, target_folder, dirs_exist_ok=True)
+                    messagebox.showinfo("Başarılı", f"Tüm dosyalar kopyalandı:\n{target_folder}")
                 except Exception as e:
                     messagebox.showerror("Hata", f"Kopyalama hatası:\n{str(e)}")
         
@@ -1251,38 +737,31 @@ class KartvizitQRApp:
     
     def preview_qr_code(self):
         """QR kodu önizle"""
-        if not hasattr(self, 'current_qr_path') or not os.path.exists(self.current_qr_path):
+        if not self.current_qr_path or not os.path.exists(self.current_qr_path):
             messagebox.showwarning("Uyarı", "Önce QR kod oluşturun!")
             return
         
         # Varsayılan resim görüntüleyici ile aç
         try:
-            if os.name == 'nt':  # Windows
-                os.startfile(self.current_qr_path)
-            elif os.name == 'posix':  # macOS ve Linux
-                os.system(f'open "{self.current_qr_path}"')
+            open_path(self.current_qr_path)
         except Exception as e:
             messagebox.showerror("Hata", f"Önizleme hatası:\n{str(e)}")
     
     def open_folder(self):
         """Kartvizitlerim klasörünü veya son kişi klasörünü aç"""
         try:
-            main_folder = self.folder_var.get()
-            kartvizit_folder = os.path.join(main_folder, "Kartvizitlerim")
+            kartvizit_folder = self.get_kartvizit_folder()
             
             if os.path.exists(kartvizit_folder):
                 # Eğer son oluşturulan kişi klasörü varsa onu aç, yoksa ana klasörü aç
-                if hasattr(self, 'last_person_folder') and os.path.exists(self.last_person_folder):
+                if self.last_person_folder and os.path.exists(self.last_person_folder):
                     folder_to_open = self.last_person_folder
                     status_text = "Son kişi klasörü açıldı"
                 else:
                     folder_to_open = kartvizit_folder
                     status_text = "Ana klasör açıldı"
                 
-                if os.name == 'nt':  # Windows
-                    os.startfile(folder_to_open)
-                elif os.name == 'posix':  # macOS ve Linux
-                    os.system(f'open "{folder_to_open}"')
+                open_path(folder_to_open)
                 self.status_label.config(text=status_text, foreground="blue")
             else:
                 messagebox.showinfo("Bilgi", "Henüz QR kod oluşturulmamış. Klasör mevcut değil.")
@@ -1298,23 +777,14 @@ class KartvizitQRApp:
         self.org_var.set("")
         self.address_text.delete("1.0", tk.END)
         
-        # Telefon alanları (tüm dinamik alanlar dahil)
-        for tel_var, tel_type_var in self.telefon_vars:
-            tel_var.set("")
-        
-        # Email alanları (tüm dinamik alanlar dahil)
-        for email_var, email_type_var in self.email_vars:
-            email_var.set("")
-        
-        # Website alanları (tüm dinamik alanlar dahil)
-        for web_var, web_type_var in self.website_vars:
-            web_var.set("")
+        # Telefon, email ve website alanları (eklenen satırlar dahil)
+        for group in self.row_groups.values():
+            for row in group['rows']:
+                row['var'].set("")
         
         # Sosyal medya
-        self.linkedin_var.set("")
-        self.github_var.set("")
-        self.twitter_var.set("")
-        self.instagram_var.set("")
+        for var in self.social_vars.values():
+            var.set("")
         
         self.status_label.config(text="Form temizlendi", foreground="blue")
     

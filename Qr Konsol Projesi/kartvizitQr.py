@@ -144,8 +144,8 @@ def main():
     print("QR Kod oluşturuluyor...")
     print("=" * 50)
     
-    # vCard dosyasını kaydet
-    with open(vcf_path, "w", encoding="utf-8", newline="\r\n") as f:
+    # vCard dosyasını kaydet (metin zaten \r\n içeriyor, tekrar dönüştürme)
+    with open(vcf_path, "w", encoding="utf-8", newline="") as f:
         f.write(vcard_text)
     
     print(f"✓ vCard dosyası kaydedildi: {vcf_path}")
@@ -198,7 +198,7 @@ def main():
     print(f"Dosyalar şu klasöre kaydedildi: {person_folder_path}")
     print("Oluşturulan dosyalar:")
     print(f"  - {os.path.basename(vcf_path)} (vCard dosyası)")
-    if saved_with != "error":
+    if not saved_with.startswith("error"):
         print(f"  - {os.path.basename(png_path)} (QR kod - PNG)")
         if svg_path:
             print(f"  - {os.path.basename(svg_path)} (QR kod - SVG)")
